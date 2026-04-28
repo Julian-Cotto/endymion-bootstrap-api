@@ -1,19 +1,53 @@
+# Python
 .venv/
 __pycache__/
 *.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+.eggs/
+dist/
+build/
+pip-wheel-metadata/
+
+# Test / coverage
 .pytest_cache/
 .coverage
+.coverage.*
+coverage.xml
 htmlcov/
+.tox/
+.nox/
+.hypothesis/
+
+# Type check / lint caches
 .mypy_cache/
 .ruff_cache/
-*.egg-info/
+
+# Env & secrets
 .env
+.env.local
+.env.*.local
+!.env.example
+
+# OS / editor
 .DS_Store
-shell-bootstrap-api-source.tar.gz
-test.out.txt
-*.out.txt
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# Terraform
 .terraform/
 *.tfstate
 *.tfstate.*
-dist/
-build/
+
+# Local artefacts / archives
+*.tar.gz
+*.zip
+test.out.txt
+*.out.txt
+
+# Accidental IDE / tool binaries in repo root
+Cursor-*.AppImage

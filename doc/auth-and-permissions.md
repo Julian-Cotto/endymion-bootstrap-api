@@ -1,83 +1,113 @@
-# Auth and Permissions
+# Auth and permissions
 
-## Runtime flow
+End-to-end behavior implemented in `app/api/auth_runtime.py`, `app/core/jwt_auth.py`, `app/services/claim_role_mapper.py`, and `app/services/permission_mapper.py`.
 
-```text
-Shell
-  -> Authorization: Bearer <token>
-  -> Bootstrap API
-  -> JWT validation
-  -> claims to roles
-  -> roles to permissions
-  -> feature visibility filtering
-  -> runtime/bootstrap response
-```
+---
 
-## Registry mode
-
-In registry mode, `/api/runtime/features` and `/api/shell/bootstrap` require a bearer token.
-
-Without a token, the API returns:
+## Request flow
 
 ```text
-401 Missing bearer token.
+Client
+  -> (optional) Authorization: Bearer <JWT>
+  -> (optional) X-Debug-User-Id / X-Debug-User-Name / X-Debug-Email / X-Debug-Roles
+  -> GET /api/shell/bootstrap | GET /api/runtime/features
+  -> runtime_authenticated_user
+  -> decode_bearer_token (if token required)
+  -> build_authenticated_user_from_claims
+  -> roles_from_claims
+  -> permissions_from_user
+  -> bootstrap_service visibility (permissions + flags)
 ```
 
-## Mock mode
+---
 
-Mock mode is local-development only.
+## `REQUIRE_AUTH`
 
-In mock mode:
+Loaded from **`REQUIRE_AUTH`** (`Settings.require_auth`).
 
-- debug headers are allowed
-- default local user may be used
-- permissions may be broad for local testing
+- **`false`**: no bearer token required; **`runtime_authenticated_user`** returns a **mock user** (optionally overridden by `X-Debug-*` headers).
+- **`true`**: a bearer token is required **except** for the mock shortcut below.
 
-## Claims to roles
+---
 
-Supported claim sources:
+## When no bearer token is accepted
 
-- `roles`
-- `groups`
-- `scp`
-- `wids`
+`runtime_authenticated_user` returns a **mock local user** (with optional **`X-Debug-*`** header overrides) if **either**:
 
-Configured through:
+1. **`REQUIRE_AUTH=false`**, or  
+2. **`BOOTSTRAP_MODE=mock`** and **`AUTH_MODE=local`**.
 
-```env
-AUTH_ROLES_CLAIM=roles
-AUTH_GROUPS_CLAIM=groups
-AUTH_SCOPE_CLAIM=scp
-AUTH_WIDS_CLAIM=wids
-```
+Otherwise **`Authorization: Bearer <token>`** is required and **`decode_bearer_token`** runs.
 
-## Roles to permissions
+---
 
-Configured through:
+## JWT modes (`AUTH_MODE`)
 
-```env
-ROLE_PERMISSION_MAP_JSON={"developer":["orders.view","catalog.view"],"orders.view":["orders.view"],"catalog.view":["catalog.view"],"admin":["*"]}
-```
+Set **`AUTH_MODE=local`** or **`AUTH_MODE=entra`**. Validated at settings load via **`Settings.validate_auth_config()`** in `app/core/config.py`.
 
-## Permission rules
+### Local (`AUTH_MODE=local`)
 
-- `admin` maps to wildcard access.
-- Regular roles map only to explicit permissions.
-- Unknown roles grant no permissions.
-- Empty permission set means no feature access.
+- Algorithm must be **HS256** (`LOCAL_JWT_ALGORITHM`, enforced).
+- Secret: **`LOCAL_JWT_SECRET`** (required).
+- **`AUTH_ISSUER`** / **`AUTH_AUDIENCE`**: if set, JWT **`iss`** / **`aud`** are verified; if empty, those checks are skipped (see `jwt.decode` options in `jwt_auth.py`).
 
-## Feature visibility
+### Entra (`AUTH_MODE=entra`)
 
-A feature is visible only when:
+- **`AUTH_ISSUER`**, **`AUTH_AUDIENCE`**, **`AUTH_JWKS_URL`** required.
+- **`AUTH_ALLOWED_ALGS_CSV`** must resolve to exactly **`RS256`** (enforced).
+- Tokens decoded with **`PyJWKClient`** (`jwt_auth.py`).
 
-1. all required permissions are present
-2. all required flags are enabled
+---
 
-## Cache keys
+## Claims → roles (`roles_from_claims`)
 
-Bootstrap/runtime cache keys are versioned:
+Configured claim names (defaults shown):
 
-```text
-bootstrap:v2:<environment>:<user-id>:<permissions>
-runtime:v2:<environment>:<user-id>:<permissions>
-```
+| Setting | Default | Source |
+|---------|---------|--------|
+| `AUTH_ROLES_CLAIM` | `roles` | string or list → direct roles |
+| `AUTH_GROUPS_CLAIM` | `groups` | mapped via `GROUP_ROLE_MAP_JSON` |
+| `AUTH_SCOPE_CLAIM` | `scp` | space-separated scopes → `SCOPE_ROLE_MAP_JSON` |
+| `AUTH_WIDS_CLAIM` | `wids` | mapped via `WID_ROLE_MAP_JSON` |
+
+Direct roles are filtered with **`DIRECT_ROLE_ALLOW_LIST_CSV`**.
+
+---
+
+## Roles → permissions (`permissions_from_user`)
+
+- JSON: **`ROLE_PERMISSION_MAP_JSON`** → `Settings.role_permission_map` (role → list of permission strings).
+- **`DEFAULT_PERMISSIONS_CSV`**: extra permissions appended for every user (after role mapping).
+- If **`admin`** is in **`user.roles`**, permissions return **`["*"]`** immediately (wildcard).
+
+---
+
+## Feature visibility (registry payloads)
+
+A registry manifest is visible only if:
+
+1. Every **`authorization.requiredPermissions`** is satisfied by the user’s permission set.
+2. Every **`authorization.requiredFlags`** key is **true** in the resolved flag map from **`flag_service.resolve_flags`**.
+
+Mock mode uses the same shape on coerced mock features.
+
+---
+
+## Cache key shapes (`bootstrap_service.py`)
+
+- Bootstrap: `bootstrap:v2:{app_env}:{user_id}:{sorted_permissions_joined}`
+- Runtime: `runtime:v2:{app_env}:{user_id}:{sorted_permissions_joined}`
+
+TTL for the combined bootstrap/runtime cache factory is clamped between **1** and **15** seconds in code (see `get_or_set` calls).
+
+---
+
+## Required JWT claims (authenticated path)
+
+`build_authenticated_user_from_claims` requires string claims:
+
+- **`AUTH_USER_ID_CLAIM`** (default `sub`)
+- **`AUTH_USER_NAME_CLAIM`** (default `name`)
+- **`AUTH_EMAIL_CLAIM`** (default `email`)
+
+Missing values → **401** with a clear message.

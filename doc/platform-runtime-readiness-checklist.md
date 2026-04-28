@@ -1,128 +1,120 @@
-# Platform Runtime Readiness Checklist
+# Platform runtime readiness checklist
 
-## Current Working Runtime Flow
+What to run and verify when wiring the **shell**, **shell-bootstrap-api**, and **registry** together locally.
+
+---
+
+## Data flow
 
 ```text
 Shell
-  -> shell-bootstrap-api
-  -> app-platform-registry-service
-  -> active feature manifests
-  -> shell-bootstrap-api visibility filtering
-  -> shell renders enabled features
+  -> shell-bootstrap-api (/api/runtime/features | /api/shell/bootstrap)
+  -> (registry mode) REGISTRY_BASE_URL/api/runtime/features?environment=APP_ENV
+  -> manifest list + JWT-derived permissions + flag resolution
+  -> filtered features back to shell
 ```
 
-## Verified Local Services
+---
 
-| Service | Port | Purpose |
-|---|---:|---|
-| Shell | 3000 | Hosts UI and loads features |
-| shell-bootstrap-api | 8001 | Runtime/bootstrap API |
-| app-platform-registry-service | 8010 | Feature registry |
-| Orders frontend | 3200 | Orders microfrontend |
-| Orders backend | 8100 | Orders API |
-| Catalog frontend | 3300 | Catalog microfrontend |
-| Catalog backend | 8200 | Catalog API |
+## Typical local ports (examples)
 
-## Local Startup Order
+| Component | Example port | Notes |
+|-----------|--------------|--------|
+| Shell (Vite) | 3000 | Browser app |
+| shell-bootstrap-api | 8000 or 8001 | Match `VITE_*` URLs |
+| Registry service | 8010 | Must match `REGISTRY_BASE_URL` |
+| Feature UIs / APIs | varies | Defined in manifests / `MOCK_FEATURES_JSON` |
 
-1. Start feature services.
-2. Start `app-platform-registry-service`.
-3. Verify registry:
+---
+
+## Startup order
+
+1. Feature services (optional for empty registry).
+2. **Registry** — e.g. `http://localhost:8010`.
+3. Smoke registry:
 
 ```bash
 curl -s "http://localhost:8010/api/runtime/features?environment=local" | jq
 ```
 
-4. Start `shell-bootstrap-api`.
-5. Verify runtime features:
+4. **shell-bootstrap-api** with `BOOTSTRAP_MODE=registry`, `REGISTRY_BASE_URL`, and auth settings below.
+5. Smoke bootstrap API (use a real JWT when `REQUIRE_AUTH=true`):
 
 ```bash
-curl -s http://localhost:8001/api/runtime/features \
-  -H "Authorization: Bearer <local-jwt>" | jq
+curl -s "http://localhost:8000/api/runtime/features" \
+  -H "Authorization: Bearer <local-or-entra-jwt>" | jq
 ```
 
-6. Start shell.
-7. Verify browser renders Orders and Catalog.
+6. **Shell** with correct `VITE_BOOTSTRAP_URL` and `VITE_REGISTRY_RUNTIME_URL`.
 
-## Required Local Env Vars
+---
 
-### shell-bootstrap-api
+## shell-bootstrap-api `.env` checklist
 
-```env
-BOOTSTRAP_MODE=registry
-REGISTRY_BASE_URL=http://localhost:8010
-APP_ENV=local
-AUTH_ISSUER=https://issuer.example.com
-AUTH_AUDIENCE=api://shell-bootstrap
-AUTH_ALLOWED_ALGS_CSV=HS256
-AUTH_JWKS_URL=
-```
+| Variable | Purpose |
+|----------|---------|
+| `APP_ENV` | Passed as `environment` to the registry client |
+| `BOOTSTRAP_MODE` | `mock` or `registry` |
+| `REGISTRY_BASE_URL` | Required for `registry` (e.g. `http://localhost:8010`) |
+| `REGISTRY_READ_TOKEN` | Optional `Authorization: Bearer` for registry HTTP |
+| `APP_CONFIGURATION_ENDPOINT` | If empty, `NoopFlagService` (all flags true). If set, `AppConfigFlagService` is constructed |
+| `APP_CONFIGURATION_LABEL` | App Configuration label (passed into `AppConfigFlagService`) |
+| `AUTH_MODE` | `local` or `entra` |
+| `REQUIRE_AUTH` | `true` / `false` |
+| `LOCAL_JWT_SECRET` | Required when `AUTH_MODE=local` |
+| `AUTH_ISSUER`, `AUTH_AUDIENCE`, `AUTH_ALLOWED_ALGS_CSV`, `AUTH_JWKS_URL` | See `doc/entra-jwks-auth.md` |
+| `INCLUDE_FLAG_PREFIXES_CSV` | Filters which flag keys appear in mock payloads |
+| `MOCK_FEATURES_JSON` | Mock mode feature JSON (maps to `mock_features_json`) |
 
-### app-platform-shell/shell
+---
+
+## Shell `.env` / `.env.local` (Vite) checklist
 
 ```env
 VITE_RUNTIME_SOURCE_MODE=registry
-VITE_REGISTRY_RUNTIME_URL=http://localhost:8001/api/runtime/features
-VITE_BOOTSTRAP_URL=http://localhost:8001/api/runtime/features
-VITE_MOCK_ACCESS_TOKEN=<local-jwt>
+VITE_REGISTRY_RUNTIME_URL=http://localhost:8000/api/runtime/features
+VITE_BOOTSTRAP_URL=http://localhost:8000/api/shell/bootstrap
 ```
 
-## Dev-Only Shortcuts
+Use the **same host/port** as Uvicorn. **`VITE_BOOTSTRAP_URL`** must be the **bootstrap** path, not the runtime path.
 
-These are acceptable locally only:
+---
 
-- HS256 local JWT
-- empty `AUTH_JWKS_URL`
-- `NoopFlagService` enabling all flags
-- local mock access token in shell `.env.local`
+## Dev-only shortcuts (do not use in production)
 
-## Must Change Before Production
+- `AUTH_MODE=local` + HS256 + shared `LOCAL_JWT_SECRET`
+- `REQUIRE_AUTH=false` for quick UI work
+- `BOOTSTRAP_MODE=mock` + `MOCK_FEATURES_JSON` without registry
+- `NoopFlagService` whenever `APP_CONFIGURATION_ENDPOINT` is unset (all flags **true**)
+- `X-Debug-*` headers for persona switching
 
-- Use Entra-issued access tokens.
-- Set `AUTH_ALLOWED_ALGS_CSV=RS256`.
-- Set `AUTH_JWKS_URL` to Entra JWKS discovery endpoint.
-- Replace local mock shell token handling.
-- Replace `NoopFlagService` with Azure App Configuration.
-- Store secrets in Key Vault / managed deployment settings.
-- Add structured audit logging.
-- Add deployment pipeline validation for registry publish/activation.
+---
 
-## Smoke Tests
+## Before production
+
+- `AUTH_MODE=entra`, JWKS URL, RS256 only.
+- `REQUIRE_AUTH=true`.
+- Real App Configuration endpoint + managed identity / secrets as appropriate.
+- Remove debug headers from any public path.
+- `REGISTRY_READ_TOKEN` or network rules aligned with platform security.
+
+---
+
+## Automated tests
+
+From repo root (with dev deps installed):
 
 ```bash
-pytest -q
+python -m pytest -q
 ```
 
-```bash
-curl -s http://localhost:8001/api/runtime/features \
-  -H "Authorization: Bearer <local-jwt>" | jq
-```
+`pyproject.toml` sets **`pythonpath = ["."]`** so `import app` works without editable install.
 
-Expected:
+---
 
-```json
-{
-  "environment": "local",
-  "permissions": [
-    "orders.view",
-    "catalog.view"
-  ],
-  "features": [
-    {
-      "featureKey": "catalog"
-    },
-    {
-      "featureKey": "orders"
-    }
-  ]
-}
-```
+## Definition of done (local)
 
-## Current Definition of Done
-
-- Registry returns active local feature manifests.
-- Bootstrap API consumes registry runtime endpoint.
-- JWT is accepted and mapped to permissions.
-- Flags allow local feature visibility.
-- Shell renders registry-driven Orders and Catalog.
-- Full test suite is green.
+- Registry lists active manifests for `APP_ENV`.
+- Bootstrap API returns filtered `features` consistent with permissions + flags.
+- Shell loads bootstrap + runtime URLs without CORS errors (`CORS_ALLOW_ORIGINS_CSV`).
+- `pytest` passes.
