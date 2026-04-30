@@ -12,6 +12,14 @@ from app.core.jwt_auth import build_authenticated_user_from_claims, decode_beare
 
 @dataclass
 class RuntimeAuthSettingsAdapter:
+    """
+    Test/override adapter.
+
+    Some tests provide partial settings objects through dependency overrides.
+    This adapter supplies the minimum contract needed by the auth runtime layer
+    without reintroducing legacy role/permission mapping.
+    """
+
     raw: Any
 
     @property
@@ -24,7 +32,16 @@ class RuntimeAuthSettingsAdapter:
 
     @property
     def auth_mode(self) -> str:
-        return str(getattr(self.raw, "auth_mode", "local"))
+        return str(getattr(self.raw, "auth_mode", "local")).lower().strip()
+
+    @property
+    def is_mock_auth(self) -> bool:
+        value = getattr(self.raw, "is_mock_auth", None)
+        if isinstance(value, bool):
+            return value
+        if callable(value):
+            return bool(value())
+        return self.auth_mode == "mock"
 
     @property
     def is_local_auth(self) -> bool:
@@ -44,6 +61,19 @@ class RuntimeAuthSettingsAdapter:
             return bool(value())
         return self.auth_mode == "entra"
 
+    @property
+    def dev_allow_debug_headers(self) -> bool:
+        return bool(getattr(self.raw, "dev_allow_debug_headers", True))
+
+    @property
+    def dev_default_roles(self) -> list[str]:
+        value = getattr(self.raw, "dev_default_roles", ["orders.view", "catalog.view"])
+        if isinstance(value, list):
+            return [str(item).strip() for item in value if str(item).strip()]
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        return ["orders.view", "catalog.view"]
+
     def __getattr__(self, name: str) -> Any:
         defaults = {
             "local_jwt_secret": "test-secret",
@@ -52,24 +82,12 @@ class RuntimeAuthSettingsAdapter:
             "auth_audience": "api://shell-bootstrap",
             "auth_allowed_algs": ["HS256"],
             "auth_roles_claim": "roles",
-            "auth_groups_claim": "groups",
             "auth_scope_claim": "scp",
-            "auth_wids_claim": "wids",
             "auth_user_id_claim": "sub",
             "auth_user_name_claim": "name",
             "auth_email_claim": "email",
             "auth_jwks_url": "",
-            "direct_role_allow_list": ["developer", "admin", "orders.view", "catalog.view"],
-            "group_role_map": {},
-            "scope_role_map": {},
-            "wid_role_map": {},
-            "role_permission_map": {
-                "developer": ["orders.view", "catalog.view"],
-                "orders.view": ["orders.view"],
-                "catalog.view": ["catalog.view"],
-                "admin": ["*"],
-            },
-            "default_permissions": [],
+            "platform_admin_role": "platform.admin",
         }
 
         if hasattr(self.raw, name):
@@ -97,27 +115,39 @@ def _extract_bearer_token(authorization: str | None) -> str:
     authorization = _normalize_header_value(authorization)
 
     if not authorization or not authorization.lower().startswith("bearer "):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing bearer token.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Missing bearer token.",
+        )
 
     token = authorization.split(" ", 1)[1].strip()
 
     if not token:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Empty bearer token.")
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Empty bearer token.",
+        )
 
     return token
 
 
-def _build_mock_user(user_id: str | None, user_name: str | None, email: str | None, roles: list[str]) -> AuthenticatedUser:
+def _build_mock_user(
+    settings: RuntimeAuthSettingsAdapter | Settings,
+    user_id: str | None,
+    user_name: str | None,
+    email: str | None,
+    roles: list[str],
+) -> AuthenticatedUser:
     return AuthenticatedUser(
         id=user_id or "local-dev",
         display_name=user_name or "Local Developer",
         email=email or "dev@local",
-        roles=roles or ["developer"],
+        roles=roles or settings.dev_default_roles,
         claims={},
     )
 
 
-def _apply_local_debug_overrides(
+def _apply_debug_overrides(
     user: AuthenticatedUser,
     user_id: str | None,
     user_name: str | None,
@@ -141,8 +171,11 @@ def _has_runtime_settings_contract(settings: Any) -> bool:
         for attr in (
             "require_auth",
             "bootstrap_mode",
+            "is_mock_auth",
             "is_local_auth",
             "is_entra_auth",
+            "dev_allow_debug_headers",
+            "dev_default_roles",
             "auth_user_id_claim",
             "auth_user_name_claim",
             "auth_email_claim",
@@ -187,19 +220,41 @@ async def runtime_authenticated_user(
     user_id = _normalize_header_value(x_debug_user_id)
     user_name = _normalize_header_value(x_debug_user_name)
     email = _normalize_header_value(x_debug_email)
-    roles = _split_csv(x_debug_roles)
+    debug_roles = _split_csv(x_debug_roles)
+
+    if settings.is_entra_auth and (
+        user_id or user_name or email or debug_roles
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Debug identity headers are not allowed when AUTH_MODE=entra.",
+        )
 
     if not settings.require_auth:
-        return _build_mock_user(user_id, user_name, email, roles)
+        return _build_mock_user(settings, user_id, user_name, email, debug_roles)
 
-    if settings.bootstrap_mode == "mock" and settings.is_local_auth:
-        return _build_mock_user(user_id, user_name, email, roles)
+    if settings.is_mock_auth:
+        if not settings.dev_allow_debug_headers and (
+            user_id or user_name or email or debug_roles
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Debug identity headers are disabled.",
+            )
+
+        return _build_mock_user(settings, user_id, user_name, email, debug_roles)
 
     token = _extract_bearer_token(authorization)
     payload = decode_bearer_token(token, settings)
     user = build_authenticated_user_from_claims(payload, settings)
 
-    if settings.is_local_auth and not settings.is_entra_auth:
-        user = _apply_local_debug_overrides(user, user_id, user_name, email, roles)
+    if settings.is_local_auth and settings.dev_allow_debug_headers:
+        return _apply_debug_overrides(
+            user=user,
+            user_id=user_id,
+            user_name=user_name,
+            email=email,
+            roles=debug_roles,
+        )
 
     return user
