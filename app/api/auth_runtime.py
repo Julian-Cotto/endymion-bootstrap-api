@@ -12,14 +12,6 @@ from app.core.jwt_auth import build_authenticated_user_from_claims, decode_beare
 
 @dataclass
 class RuntimeAuthSettingsAdapter:
-    """
-    Test/override adapter.
-
-    Some tests provide partial settings objects through dependency overrides.
-    This adapter supplies the minimum contract needed by the auth runtime layer
-    without reintroducing legacy role/permission mapping.
-    """
-
     raw: Any
 
     @property
@@ -82,7 +74,9 @@ class RuntimeAuthSettingsAdapter:
             "auth_audience": "api://shell-bootstrap",
             "auth_allowed_algs": ["HS256"],
             "auth_roles_claim": "roles",
+            "auth_groups_claim": "groups",
             "auth_scope_claim": "scp",
+            "auth_wids_claim": "wids",
             "auth_user_id_claim": "sub",
             "auth_user_name_claim": "name",
             "auth_email_claim": "email",
@@ -233,7 +227,7 @@ async def runtime_authenticated_user(
     if not settings.require_auth:
         return _build_mock_user(settings, user_id, user_name, email, debug_roles)
 
-    if settings.is_mock_auth:
+    if settings.is_mock_auth or settings.bootstrap_mode == "mock":
         if not settings.dev_allow_debug_headers and (
             user_id or user_name or email or debug_roles
         ):

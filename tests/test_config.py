@@ -47,7 +47,7 @@ def test_invalid_auth_mode_is_rejected():
         auth_mode="invalid",
     )
 
-    with pytest.raises(ValueError, match="AUTH_MODE must be either local or entra"):
+    with pytest.raises(ValueError, match="AUTH_MODE must be one of: mock, local, entra"):
         settings.validate_auth_config()
 
 

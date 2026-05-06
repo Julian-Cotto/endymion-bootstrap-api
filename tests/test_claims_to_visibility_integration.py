@@ -35,9 +35,12 @@ class DummyRegistryClient:
                 },
                 "auth": {
                     "required": True,
-                    "mode": "mock",
+                    "mode": "entra",
                     "shellAuthRequired": True,
-                    "tokenForwarding": False,
+                    "tokenForwarding": True,
+                    "tokenStrategy": "forwarded-bearer",
+                    "allowedDevModes": ["mock"],
+                    "roles": [],
                 },
             },
             {
@@ -62,9 +65,12 @@ class DummyRegistryClient:
                 },
                 "auth": {
                     "required": True,
-                    "mode": "mock",
+                    "mode": "entra",
                     "shellAuthRequired": True,
-                    "tokenForwarding": False,
+                    "tokenForwarding": True,
+                    "tokenStrategy": "forwarded-bearer",
+                    "allowedDevModes": ["mock"],
+                    "roles": [],
                 },
             },
         ]
@@ -84,85 +90,59 @@ class DummyCache:
         return await factory()
 
 
+class BaseFakeSettings:
+    bootstrap_mode = "registry"
+    auth_issuer = "https://issuer.example.com"
+    auth_audience = "api://shell-bootstrap"
+    auth_allowed_algs = ["HS256"]
+    auth_roles_claim = "roles"
+    auth_groups_claim = "groups"
+    auth_scope_claim = "scp"
+    auth_wids_claim = "wids"
+    auth_user_id_claim = "sub"
+    auth_user_name_claim = "name"
+    auth_email_claim = "email"
+    auth_jwks_url = ""
+    platform_admin_role = "platform.admin"
+
+
+def _build_service(flag_service, settings):
+    from app.services.permissions import PermissionService
+
+    return BootstrapService(
+        registry_client=DummyRegistryClient(),
+        flag_service=flag_service,
+        permission_service=PermissionService(settings),
+        cache=DummyCache(),
+        cache_ttl_seconds=30,
+        include_flag_prefixes=["orders.", "catalog.", "shell."],
+        app_env="test",
+        settings=settings,
+    )
+
+
 @pytest.mark.asyncio
-async def test_orders_scope_claim_yields_orders_feature_only(monkeypatch):
-    class FakeSettings:
-        bootstrap_mode = "registry"
-        auth_issuer = "https://issuer.example.com"
-        auth_audience = "api://shell-bootstrap"
-        auth_allowed_algs = ["HS256"]
-        auth_roles_claim = "roles"
-        auth_groups_claim = "groups"
-        auth_scope_claim = "scp"
-        auth_wids_claim = "wids"
-        auth_user_id_claim = "sub"
-        auth_user_name_claim = "name"
-        auth_email_claim = "email"
-        auth_jwks_url = ""
+async def test_orders_role_yields_orders_feature_only(monkeypatch):
+    settings = BaseFakeSettings()
 
-        direct_role_allow_list = [
-            "developer",
-            "admin",
-            "orders.view",
-            "catalog.view",
-        ]
-        group_role_map = {}
-        scope_role_map = {
-            "orders.read": ["orders.view"],
-            "catalog.read": ["catalog.view"],
-        }
-        wid_role_map = {}
-        role_permission_map = {
-            "developer": ["orders.view", "catalog.view"],
-            "orders.view": ["orders.view"],
-            "catalog.view": ["catalog.view"],
-            "admin": ["*"],
-        }
-        default_permissions = []
-
-    monkeypatch.setattr(
-        "app.api.auth_runtime.get_settings",
-        lambda: FakeSettings(),
-    )
-    monkeypatch.setattr(
-        "app.core.jwt_auth.get_settings",
-        lambda: FakeSettings(),
-        raising=False,
-    )
-    monkeypatch.setattr(
-        "app.services.bootstrap_service.get_settings",
-        lambda: FakeSettings(),
-    )
+    monkeypatch.setattr("app.api.auth_runtime.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.bootstrap_service.get_settings", lambda: settings)
 
     token = _make_token(
         {
             "sub": "u1",
             "name": "Boris",
             "email": "boris@example.com",
-            "scp": "orders.read",
+            "roles": ["orders.view"],
+            "scp": "access_as_user",
             "iss": "https://issuer.example.com",
             "aud": "api://shell-bootstrap",
         }
     )
 
-    user = await runtime_authenticated_user(
-        authorization=f"Bearer {token}",
-    )
+    user = await runtime_authenticated_user(authorization=f"Bearer {token}")
 
-    from app.services.permissions import PermissionService
-
-    permission_service = PermissionService(FakeSettings())
-
-    service = BootstrapService(
-        registry_client=DummyRegistryClient(),
-        flag_service=DummyFlagService(),
-        permission_service=permission_service,
-        cache=DummyCache(),
-        cache_ttl_seconds=30,
-        include_flag_prefixes=["orders.", "catalog.", "shell."],
-        app_env="test",
-        settings=FakeSettings(),
-    )
+    service = _build_service(DummyFlagService(), settings)
 
     bootstrap_payload = await service.build_bootstrap(user)
     runtime_payload = await service.build_runtime_features(user)
@@ -179,125 +159,51 @@ async def test_orders_scope_claim_yields_orders_feature_only(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_developer_role_yields_both_features_when_flags_allow(monkeypatch):
-    class FakeSettings:
-        bootstrap_mode = "registry"
-        auth_issuer = "https://issuer.example.com"
-        auth_audience = "api://shell-bootstrap"
-        auth_allowed_algs = ["HS256"]
-        auth_roles_claim = "roles"
-        auth_groups_claim = "groups"
-        auth_scope_claim = "scp"
-        auth_wids_claim = "wids"
-        auth_user_id_claim = "sub"
-        auth_user_name_claim = "name"
-        auth_email_claim = "email"
-        auth_jwks_url = ""
+async def test_orders_and_catalog_roles_yield_both_features(monkeypatch):
+    settings = BaseFakeSettings()
 
-        direct_role_allow_list = [
-            "developer",
-            "admin",
-            "orders.view",
-            "catalog.view",
-        ]
-        group_role_map = {}
-        scope_role_map = {}
-        wid_role_map = {}
-        role_permission_map = {
-            "developer": ["orders.view", "catalog.view"],
-            "orders.view": ["orders.view"],
-            "catalog.view": ["catalog.view"],
-            "admin": ["*"],
-        }
-        default_permissions = []
-
-    monkeypatch.setattr(
-        "app.api.auth_runtime.get_settings",
-        lambda: FakeSettings(),
-    )
-    monkeypatch.setattr(
-        "app.services.bootstrap_service.get_settings",
-        lambda: FakeSettings(),
-    )
+    monkeypatch.setattr("app.api.auth_runtime.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.bootstrap_service.get_settings", lambda: settings)
 
     token = _make_token(
         {
             "sub": "u1",
             "name": "Boris",
             "email": "boris@example.com",
-            "roles": ["developer"],
+            "roles": ["orders.view", "catalog.view"],
+            "scp": "access_as_user",
             "iss": "https://issuer.example.com",
             "aud": "api://shell-bootstrap",
         }
     )
 
-    user = await runtime_authenticated_user(
-        authorization=f"Bearer {token}",
-    )
+    user = await runtime_authenticated_user(authorization=f"Bearer {token}")
 
-    from app.services.permissions import PermissionService
-
-    permission_service = PermissionService(FakeSettings())
-
-    service = BootstrapService(
-        registry_client=DummyRegistryClient(),
-        flag_service=DummyFlagService(),
-        permission_service=permission_service,
-        cache=DummyCache(),
-        cache_ttl_seconds=30,
-        include_flag_prefixes=["orders.", "catalog.", "shell."],
-        app_env="test",
-        settings=FakeSettings(),
-    )
+    service = _build_service(DummyFlagService(), settings)
 
     bootstrap_payload = await service.build_bootstrap(user)
     runtime_payload = await service.build_runtime_features(user)
 
-    assert user.roles == ["developer"]
+    assert user.roles == ["orders.view", "catalog.view"]
     assert bootstrap_payload.permissions == ["orders.view", "catalog.view"]
     assert runtime_payload.permissions == ["orders.view", "catalog.view"]
 
     assert len(bootstrap_payload.features) == 2
     assert len(runtime_payload.features) == 2
 
-    assert bootstrap_payload.features[0].featureKey == "orders"
-    assert bootstrap_payload.features[1].featureKey == "catalog"
-    assert runtime_payload.features[0].featureKey == "orders"
-    assert runtime_payload.features[1].featureKey == "catalog"
+    assert {feature.featureKey for feature in bootstrap_payload.features} == {
+        "orders",
+        "catalog",
+    }
+    assert {feature.featureKey for feature in runtime_payload.features} == {
+        "orders",
+        "catalog",
+    }
 
 
 @pytest.mark.asyncio
 async def test_catalog_feature_hidden_when_flag_disabled(monkeypatch):
-    class FakeSettings:
-        bootstrap_mode = "registry"
-        auth_issuer = "https://issuer.example.com"
-        auth_audience = "api://shell-bootstrap"
-        auth_allowed_algs = ["HS256"]
-        auth_roles_claim = "roles"
-        auth_groups_claim = "groups"
-        auth_scope_claim = "scp"
-        auth_wids_claim = "wids"
-        auth_user_id_claim = "sub"
-        auth_user_name_claim = "name"
-        auth_email_claim = "email"
-        auth_jwks_url = ""
-
-        direct_role_allow_list = [
-            "developer",
-            "admin",
-            "orders.view",
-            "catalog.view",
-        ]
-        group_role_map = {}
-        scope_role_map = {}
-        wid_role_map = {}
-        role_permission_map = {
-            "developer": ["orders.view", "catalog.view"],
-            "orders.view": ["orders.view"],
-            "catalog.view": ["catalog.view"],
-            "admin": ["*"],
-        }
-        default_permissions = []
+    settings = BaseFakeSettings()
 
     class FlagServiceWithCatalogDisabled:
         async def resolve_flags(self, required_flags: list[str]):
@@ -307,44 +213,24 @@ async def test_catalog_feature_hidden_when_flag_disabled(monkeypatch):
                 "shell.debug": True,
             }
 
-    monkeypatch.setattr(
-        "app.api.auth_runtime.get_settings",
-        lambda: FakeSettings(),
-    )
-    monkeypatch.setattr(
-        "app.services.bootstrap_service.get_settings",
-        lambda: FakeSettings(),
-    )
+    monkeypatch.setattr("app.api.auth_runtime.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.bootstrap_service.get_settings", lambda: settings)
 
     token = _make_token(
         {
             "sub": "u1",
             "name": "Boris",
             "email": "boris@example.com",
-            "roles": ["developer"],
+            "roles": ["orders.view", "catalog.view"],
+            "scp": "access_as_user",
             "iss": "https://issuer.example.com",
             "aud": "api://shell-bootstrap",
         }
     )
 
-    user = await runtime_authenticated_user(
-        authorization=f"Bearer {token}",
-    )
+    user = await runtime_authenticated_user(authorization=f"Bearer {token}")
 
-    from app.services.permissions import PermissionService
-
-    permission_service = PermissionService(FakeSettings())
-
-    service = BootstrapService(
-        registry_client=DummyRegistryClient(),
-        flag_service=FlagServiceWithCatalogDisabled(),
-        permission_service=permission_service,
-        cache=DummyCache(),
-        cache_ttl_seconds=30,
-        include_flag_prefixes=["orders.", "catalog.", "shell."],
-        app_env="test",
-        settings=FakeSettings(),
-    )
+    service = _build_service(FlagServiceWithCatalogDisabled(), settings)
 
     bootstrap_payload = await service.build_bootstrap(user)
     runtime_payload = await service.build_runtime_features(user)

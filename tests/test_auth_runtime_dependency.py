@@ -30,10 +30,12 @@ class BaseTestSettings:
 
     auth_jwks_url = ""
 
-    direct_role_allow_list = ["developer", "admin", "orders.view", "catalog.view"]
-    group_role_map = {}
-    scope_role_map = {}
-    wid_role_map = {}
+    dev_allow_debug_headers = True
+    dev_default_roles = ["orders.view", "catalog.view"]
+
+    @property
+    def is_mock_auth(self):
+        return self.auth_mode == "mock"
 
     @property
     def is_local_auth(self):
@@ -43,30 +45,6 @@ class BaseTestSettings:
     def is_entra_auth(self):
         return self.auth_mode == "entra"
 
-class LocalRegistrySettings(BaseTestSettings):
-    pass
-
-
-class LocalMockSettings(BaseTestSettings):
-    bootstrap_mode = "mock"
-
-
-class NoAuthSettings(BaseTestSettings):
-    require_auth = False
-
-
-class EntraSettings(BaseTestSettings):
-    auth_mode = "entra"
-    auth_allowed_algs = ["RS256"]
-    auth_jwks_url = "https://login.microsoftonline.com/tenant/discovery/v2.0/keys"
-
-    @property
-    def is_local_auth(self):
-        return False
-
-    @property
-    def is_entra_auth(self):
-        return True
 
 class LocalRegistrySettings(BaseTestSettings):
     pass
@@ -100,7 +78,7 @@ def _token() -> str:
             "sub": "u1",
             "name": "Boris",
             "email": "boris@example.com",
-            "roles": ["developer"],
+            "roles": ["orders.view"],
             "iss": "https://issuer.example.com",
             "aud": "api://shell-bootstrap",
         },
@@ -136,6 +114,7 @@ async def test_runtime_user_accepts_local_hs256_token():
     )
 
     assert user.id == "u1"
+    assert user.roles == ["orders.view"]
 
 
 @pytest.mark.anyio
@@ -145,11 +124,11 @@ async def test_runtime_user_allows_local_debug_overrides_only_in_local_auth():
     user = await runtime_authenticated_user(
         authorization=f"Bearer {_token()}",
         x_debug_user_id="debug-user",
-        x_debug_roles="admin",
+        x_debug_roles="catalog.view",
     )
 
     assert user.id == "debug-user"
-    assert user.roles == ["admin"]
+    assert user.roles == ["catalog.view"]
 
 
 @pytest.mark.anyio
@@ -161,6 +140,7 @@ async def test_runtime_user_uses_mock_user_when_bootstrap_mock_and_local_auth():
     )
 
     assert user.id == "local-dev"
+    assert user.roles == ["orders.view", "catalog.view"]
 
 
 @pytest.mark.anyio
@@ -170,11 +150,11 @@ async def test_runtime_user_uses_mock_user_when_auth_disabled():
     user = await runtime_authenticated_user(
         authorization=None,
         x_debug_user_id="local-test",
-        x_debug_roles="admin,catalog.view",
+        x_debug_roles="orders.view,catalog.view",
     )
 
     assert user.id == "local-test"
-    assert user.roles == ["admin", "catalog.view"]
+    assert user.roles == ["orders.view", "catalog.view"]
 
 
 @pytest.mark.anyio
@@ -187,15 +167,16 @@ async def test_entra_mode_does_not_allow_debug_overrides(monkeypatch):
             "sub": "entra-user",
             "name": "Entra User",
             "email": "entra@example.com",
-            "roles": ["developer"],
+            "roles": ["orders.view"],
         },
     )
 
-    user = await runtime_authenticated_user(
-        authorization="Bearer fake-rs256-token",
-        x_debug_user_id="debug-user",
-        x_debug_roles="admin",
-    )
+    with pytest.raises(HTTPException) as exc:
+        await runtime_authenticated_user(
+            authorization="Bearer fake-rs256-token",
+            x_debug_user_id="debug-user",
+            x_debug_roles="catalog.view",
+        )
 
-    assert user.id == "entra-user"
-    assert user.roles == ["developer"]
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Debug identity headers are not allowed when AUTH_MODE=entra."
