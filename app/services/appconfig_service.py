@@ -1,10 +1,7 @@
 from __future__ import annotations
 
-from typing import Iterable
 
 from azure.identity import DefaultAzureCredential
-from azure.appconfiguration.provider import load
-from featuremanagement import FeatureManager
 
 from app.services.cache import CacheBackend
 
