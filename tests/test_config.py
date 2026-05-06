@@ -55,6 +55,7 @@ def test_entra_auth_requires_required_settings():
     settings = Settings(
         app_env="prod",
         auth_mode="entra",
+        dev_allow_debug_headers=False,
         auth_issuer="",
         auth_audience="",
         auth_jwks_url="",
@@ -70,6 +71,7 @@ def test_entra_auth_rejects_non_rs256():
     settings = Settings(
         app_env="prod",
         auth_mode="entra",
+        dev_allow_debug_headers=False,
         auth_issuer=f"https://login.microsoftonline.com/{tenant_id}/v2.0",
         auth_audience="api://bootstrap-api",
         auth_jwks_url=f"https://login.microsoftonline.com/{tenant_id}/discovery/v2.0/keys",
@@ -86,6 +88,7 @@ def test_entra_auth_settings_are_valid():
     settings = Settings(
         app_env="prod",
         auth_mode="entra",
+        dev_allow_debug_headers=False,
         auth_issuer=f"https://login.microsoftonline.com/{tenant_id}/v2.0",
         auth_audience="api://bootstrap-api",
         auth_jwks_url=f"https://login.microsoftonline.com/{tenant_id}/discovery/v2.0/keys",
