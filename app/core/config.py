@@ -19,6 +19,7 @@ class Settings(BaseSettings):
 
     registry_base_url: str = ""
     app_configuration_endpoint: str = ""
+    app_configuration_label: str = ""
 
     # --- Cache ---
     cache_backend: str = "memory"

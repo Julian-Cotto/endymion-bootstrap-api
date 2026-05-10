@@ -67,6 +67,9 @@ def flag_service_dependency():
 
     return AppConfigFlagService(
         endpoint=settings.app_configuration_endpoint,
+        label=settings.app_configuration_label,
+        cache=cache_backend_dependency(),
+        cache_ttl_seconds=settings.cache_ttl_seconds,
     )
 
 
