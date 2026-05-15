@@ -24,6 +24,7 @@ class Settings(BaseSettings):
     # --- Cache ---
     cache_backend: str = "memory"
     cache_ttl_seconds: int = 30
+    redis_url: str = ""
 
     # --- Flags ---
     include_flag_prefixes_csv: str = "shell.,orders.,catalog."
@@ -39,16 +40,30 @@ class Settings(BaseSettings):
         "http://localhost:5173"
     )
 
-    # --- JWT / Auth ---
-    auth_mode: str = "local"
+    # --- Auth ---
+    #
+    # Supported values:
+    #   mock  - local/dev identity, optional debug headers
+    #   local - local signed JWT validation, optional debug headers
+    #   entra - production Entra/JWKS validation, no debug overrides
+    auth_mode: str = "mock"
     require_auth: bool = True
 
+    # --- Mock/local dev auth controls ---
+    #
+    # These are intentionally allowed only for AUTH_MODE=mock or AUTH_MODE=local.
+    # They must never be enabled for AUTH_MODE=entra.
+    dev_default_roles_csv: str = "orders.view,catalog.view"
+    dev_allow_debug_headers: bool = True
+
+    # --- Local JWT validation ---
     local_jwt_secret: str = "local-dev-secret"
     local_jwt_algorithm: str = "HS256"
 
+    # --- Entra / JWT validation ---
     auth_issuer: str = ""
     auth_audience: str = ""
-    auth_allowed_algs_csv: str = "HS256"
+    auth_allowed_algs_csv: str = "RS256"
     auth_roles_claim: str = "roles"
     auth_groups_claim: str = "groups"
     auth_scope_claim: str = "scp"
@@ -58,47 +73,32 @@ class Settings(BaseSettings):
     auth_email_claim: str = "email"
     auth_jwks_url: str = ""
 
-    # --- Claim -> role mapping ---
-    group_role_map_json: str = "{}"
-    scope_role_map_json: str = """
-    {
-      "access_as_user": ["developer"],
-      "orders.read": ["orders.view"],
-      "catalog.read": ["catalog.view"]
-    }
-    """
-    wid_role_map_json: str = "{}"
-    direct_role_allow_list_csv: str = (
-        "developer,"
-        "reader,"
-        "operator,"
-        "admin,"
-        "orders.view,"
-        "catalog.view"
-    )
+    # --- Permission naming convention ---
+    #
+    # Entra app roles are permission-shaped:
+    #   orders.view
+    #   catalog.view
+    #   platform.admin
+    #
+    # Bootstrap does not store role -> permission mappings.
+    # Bootstrap treats token roles directly as permissions.
+    platform_admin_role: str = "platform.admin"
 
-    # --- Role -> permission mapping ---
-    role_permission_map_json: str = """
-    {
-      "admin": ["*"],
-      "developer": ["orders.view", "catalog.view"],
-      "reader": ["orders.view", "catalog.view"],
-      "operator": ["orders.operate", "catalog.operate"],
-      "orders.view": ["orders.view"],
-      "catalog.view": ["catalog.view"],
-      "orders.operate": ["orders.operate"],
-      "catalog.operate": ["catalog.operate"]
-    }
-    """
-    default_permissions_csv: str = ""
+    @property
+    def normalized_auth_mode(self) -> str:
+        return self.auth_mode.lower().strip()
+
+    @property
+    def is_mock_auth(self) -> bool:
+        return self.normalized_auth_mode == "mock"
 
     @property
     def is_local_auth(self) -> bool:
-        return self.auth_mode.lower().strip() == "local"
+        return self.normalized_auth_mode == "local"
 
     @property
     def is_entra_auth(self) -> bool:
-        return self.auth_mode.lower().strip() == "entra"
+        return self.normalized_auth_mode == "entra"
 
     @property
     def include_flag_prefixes(self) -> list[str]:
@@ -135,70 +135,21 @@ class Settings(BaseSettings):
         ]
 
     @property
-    def group_role_map(self) -> dict[str, list[str]]:
-        raw = self.group_role_map_json.strip()
-        if not raw:
-            return {}
-        parsed = json.loads(raw)
-        return {
-            str(group): [str(role) for role in roles]
-            for group, roles in parsed.items()
-        }
-
-    @property
-    def scope_role_map(self) -> dict[str, list[str]]:
-        raw = self.scope_role_map_json.strip()
-        if not raw:
-            return {}
-        parsed = json.loads(raw)
-        return {
-            str(scope): [str(role) for role in roles]
-            for scope, roles in parsed.items()
-        }
-
-    @property
-    def wid_role_map(self) -> dict[str, list[str]]:
-        raw = self.wid_role_map_json.strip()
-        if not raw:
-            return {}
-        parsed = json.loads(raw)
-        return {
-            str(wid): [str(role) for role in roles]
-            for wid, roles in parsed.items()
-        }
-
-    @property
-    def direct_role_allow_list(self) -> list[str]:
+    def dev_default_roles(self) -> list[str]:
         return [
             item.strip()
-            for item in self.direct_role_allow_list_csv.split(",")
-            if item.strip()
-        ]
-
-    @property
-    def role_permission_map(self) -> dict[str, list[str]]:
-        raw = self.role_permission_map_json.strip()
-        if not raw:
-            return {}
-        parsed = json.loads(raw)
-        return {
-            str(role): [str(permission) for permission in permissions]
-            for role, permissions in parsed.items()
-        }
-
-    @property
-    def default_permissions(self) -> list[str]:
-        return [
-            item.strip()
-            for item in self.default_permissions_csv.split(",")
+            for item in self.dev_default_roles_csv.split(",")
             if item.strip()
         ]
 
     def validate_auth_config(self) -> None:
-        auth_mode = self.auth_mode.lower().strip()
+        auth_mode = self.normalized_auth_mode
 
-        if auth_mode not in {"local", "entra"}:
-            raise ValueError("AUTH_MODE must be either local or entra")
+        if auth_mode not in {"mock", "local", "entra"}:
+            raise ValueError("AUTH_MODE must be one of: mock, local, entra")
+
+        if auth_mode == "mock":
+            return
 
         if auth_mode == "local":
             if self.local_jwt_algorithm != "HS256":
@@ -208,6 +159,34 @@ class Settings(BaseSettings):
                 raise ValueError("LOCAL_JWT_SECRET is required for local auth")
 
             return
+
+        # AUTH_MODE=entra is production-grade token validation.
+        # Debug overrides and legacy mapping variables are intentionally rejected.
+        if self.dev_allow_debug_headers:
+            raise ValueError(
+                "DEV_ALLOW_DEBUG_HEADERS must be false when AUTH_MODE=entra"
+            )
+
+        legacy_mapping_values = {
+            "SCOPE_ROLE_MAP_JSON": getattr(self, "scope_role_map_json", None),
+            "ROLE_PERMISSION_MAP_JSON": getattr(self, "role_permission_map_json", None),
+            "GROUP_ROLE_MAP_JSON": getattr(self, "group_role_map_json", None),
+            "WID_ROLE_MAP_JSON": getattr(self, "wid_role_map_json", None),
+            "DIRECT_ROLE_ALLOW_LIST_CSV": getattr(self, "direct_role_allow_list_csv", None),
+            "DEFAULT_PERMISSIONS_CSV": getattr(self, "default_permissions_csv", None),
+        }
+
+        configured_legacy_values = [
+            name
+            for name, value in legacy_mapping_values.items()
+            if isinstance(value, str) and value.strip() not in {"", "{}"}
+        ]
+
+        if configured_legacy_values:
+            raise ValueError(
+                "Legacy role/permission mapping is not allowed when AUTH_MODE=entra: "
+                + ", ".join(configured_legacy_values)
+            )
 
         missing = [
             name

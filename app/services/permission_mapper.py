@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from app.core.auth import AuthenticatedUser
 from app.core.config import Settings
 
 
@@ -14,26 +13,56 @@ def _dedupe_keep_order(values: list[str]) -> list[str]:
             continue
         if normalized in seen:
             continue
+
         seen.add(normalized)
         result.append(normalized)
 
     return result
 
 
-def permissions_from_user(
-    user: AuthenticatedUser,
-    settings: Settings,
-) -> list[str]:
-    if "admin" in user.roles:
+def permissions_from_roles(roles: list[str], settings: Settings) -> list[str]:
+    """
+    Convert platform roles into platform permissions.
+
+    With the Entra naming-convention strategy, this is intentionally almost
+    identity mapping:
+
+        orders.view  -> orders.view
+        orders.edit  -> orders.edit
+        catalog.view -> catalog.view
+
+    The only built-in special case is the platform admin role:
+
+        platform.admin -> *
+
+    No environment-based role-permission mapping is used.
+    """
+
+    normalized_roles = _dedupe_keep_order(roles)
+
+    if settings.platform_admin_role in normalized_roles:
         return ["*"]
 
-    mapped_permissions: list[str] = []
+    return normalized_roles
 
-    for role in user.roles:
-        perms = settings.role_permission_map.get(role, [])
-        perms = [p for p in perms if p != "*"]
-        mapped_permissions.extend(perms)
 
-    mapped_permissions.extend(getattr(settings, "default_permissions", []))
+def has_permission(
+    user_permissions: list[str],
+    required_permissions: list[str],
+) -> bool:
+    """
+    Return True if user permissions satisfy all required permissions.
 
-    return _dedupe_keep_order(mapped_permissions)
+    Rules:
+      - No required permissions means feature/operation is allowed.
+      - Wildcard '*' grants everything.
+      - Otherwise, every required permission must be present.
+    """
+
+    if not required_permissions:
+        return True
+
+    if "*" in user_permissions:
+        return True
+
+    return all(permission in user_permissions for permission in required_permissions)

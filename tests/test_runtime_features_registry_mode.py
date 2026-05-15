@@ -86,7 +86,6 @@ class DummyCache:
 
 @pytest.mark.asyncio
 async def test_build_runtime_features_registry_mode_filters_features(monkeypatch):
-    from app.services.bootstrap_service import get_settings
 
     class FakeSettings:
         bootstrap_mode = "registry"

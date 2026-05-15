@@ -11,21 +11,8 @@ class FakeSettings:
     auth_user_name_claim = "name"
     auth_email_claim = "email"
 
-    direct_role_allow_list = [
-        "developer",
-        "admin",
-        "orders.view",
-        "catalog.view",
-    ]
 
-    group_role_map = {}
-    scope_role_map = {
-        "orders.read": ["orders.view"],
-    }
-    wid_role_map = {}
-
-
-def test_scope_maps_to_role():
+def test_scope_does_not_map_to_role():
     payload = {
         "sub": "u1",
         "name": "Test",
@@ -35,17 +22,17 @@ def test_scope_maps_to_role():
 
     user = build_authenticated_user_from_claims(payload, FakeSettings())
 
-    assert user.roles == ["orders.view"]
+    assert user.roles == []
 
 
-def test_direct_role_passes_through():
+def test_direct_permission_shaped_role_passes_through():
     payload = {
         "sub": "u1",
         "name": "Test",
         "email": "test@example.com",
-        "roles": ["developer"],
+        "roles": ["orders.view"],
     }
 
     user = build_authenticated_user_from_claims(payload, FakeSettings())
 
-    assert user.roles == ["developer"]
+    assert user.roles == ["orders.view"]

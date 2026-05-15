@@ -15,19 +15,32 @@ _jwks_clients: dict[str, PyJWKClient] = {}
 
 def _get_required_claim(payload: dict[str, Any], claim_name: str) -> str:
     value = payload.get(claim_name)
+
     if not isinstance(value, str) or not value.strip():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=f"Missing required claim: {claim_name}",
         )
+
+    return value.strip()
+
+
+def _get_optional_claim(payload: dict[str, Any], claim_name: str) -> str | None:
+    value = payload.get(claim_name)
+
+    if not isinstance(value, str) or not value.strip():
+        return None
+
     return value.strip()
 
 
 def _get_jwks_client(jwks_url: str) -> PyJWKClient:
     client = _jwks_clients.get(jwks_url)
+
     if client is None:
         client = PyJWKClient(jwks_url)
         _jwks_clients[jwks_url] = client
+
     return client
 
 
@@ -41,6 +54,7 @@ def _token_algorithm(token: str) -> str:
         ) from exc
 
     alg = header.get("alg")
+
     if not isinstance(alg, str) or not alg.strip():
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -148,11 +162,38 @@ def build_authenticated_user_from_claims(
     payload: dict[str, Any],
     settings: Settings,
 ):
+    """
+    Build the platform user context from validated JWT claims.
+
+    Authorization model:
+
+        token roles claim
+          -> permission-shaped platform roles
+          -> Bootstrap permissions
+
+    Examples:
+
+        roles: ["orders.view", "catalog.view"]
+        roles: ["platform.admin"]
+
+    Scopes are intentionally not converted into roles. The scope claim is used
+    by token validation / API access policy, not business authorization.
+    """
+
     from app.core.auth import AuthenticatedUser
 
     user_id = _get_required_claim(payload, settings.auth_user_id_claim)
-    user_name = _get_required_claim(payload, settings.auth_user_name_claim)
-    email = _get_required_claim(payload, settings.auth_email_claim)
+
+    user_name = _get_optional_claim(
+        payload,
+        settings.auth_user_name_claim,
+    )
+
+    email = _get_optional_claim(
+        payload,
+        settings.auth_email_claim,
+    )
+
     roles = roles_from_claims(payload, settings)
 
     return AuthenticatedUser(

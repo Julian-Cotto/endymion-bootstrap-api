@@ -15,6 +15,7 @@ def _dedupe_keep_order(values: list[str]) -> list[str]:
             continue
         if normalized in seen:
             continue
+
         seen.add(normalized)
         result.append(normalized)
 
@@ -34,41 +35,30 @@ def _extract_string_list(value: Any) -> list[str]:
     return []
 
 
-def _extract_space_delimited(value: Any) -> list[str]:
-    if value is None:
-        return []
-
-    if isinstance(value, str):
-        return [item.strip() for item in value.split(" ") if item.strip()]
-
-    if isinstance(value, list):
-        return [str(item).strip() for item in value if str(item).strip()]
-
-    return []
-
-
 def roles_from_claims(payload: dict[str, Any], settings: Settings) -> list[str]:
-    derived_roles: list[str] = []
+    """
+    Extract platform roles directly from the configured JWT roles claim.
 
-    # 1. Direct roles claim
-    direct_roles = _extract_string_list(payload.get(settings.auth_roles_claim))
-    for role in direct_roles:
-        if role in settings.direct_role_allow_list:
-            derived_roles.append(role)
+    Production strategy:
 
-    # 2. Groups claim -> roles
-    groups = _extract_string_list(payload.get(settings.auth_groups_claim))
-    for group in groups:
-        derived_roles.extend(settings.group_role_map.get(group, []))
+        Entra app role value == platform permission
 
-    # 3. Scope claim -> roles
-    scopes = _extract_space_delimited(payload.get(settings.auth_scope_claim))
-    for scope in scopes:
-        derived_roles.extend(settings.scope_role_map.get(scope, []))
+    Examples:
 
-    # 4. WIDs claim -> roles
-    wids = _extract_string_list(payload.get(settings.auth_wids_claim))
-    for wid in wids:
-        derived_roles.extend(settings.wid_role_map.get(wid, []))
+        orders.view
+        orders.create
+        catalog.view
+        platform.admin
 
-    return _dedupe_keep_order(derived_roles)
+    Bootstrap intentionally does not map:
+
+        scope -> role
+        group -> role
+        role  -> permission
+
+    Scopes still matter for token/API access validation elsewhere, but scopes do
+    not create application permissions.
+    """
+
+    roles = _extract_string_list(payload.get(settings.auth_roles_claim))
+    return _dedupe_keep_order(roles)

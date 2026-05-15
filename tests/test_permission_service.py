@@ -3,13 +3,7 @@ from app.services.permissions import PermissionService
 
 
 class FakeSettings:
-    role_permission_map = {
-        "developer": ["orders.view", "catalog.view"],
-        "orders.view": ["orders.view"],
-        "catalog.view": ["catalog.view"],
-        "admin": ["*"],
-    }
-    default_permissions = []
+    platform_admin_role = "platform.admin"
 
 
 def test_orders_view_role_maps_correctly():
@@ -26,7 +20,7 @@ def test_orders_view_role_maps_correctly():
     assert svc.get_permissions(user) == ["orders.view"]
 
 
-def test_developer_maps_to_multiple_permissions():
+def test_developer_role_no_longer_expands_to_feature_permissions():
     user = AuthenticatedUser(
         id="u1",
         display_name="Test",
@@ -37,15 +31,15 @@ def test_developer_maps_to_multiple_permissions():
 
     svc = PermissionService(FakeSettings())
 
-    assert svc.get_permissions(user) == ["orders.view", "catalog.view"]
+    assert svc.get_permissions(user) == ["developer"]
 
 
-def test_admin_maps_to_wildcard():
+def test_platform_admin_maps_to_wildcard():
     user = AuthenticatedUser(
         id="u1",
         display_name="Test",
         email="test@example.com",
-        roles=["admin"],
+        roles=["platform.admin"],
         claims={},
     )
 

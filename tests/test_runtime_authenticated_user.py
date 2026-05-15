@@ -25,13 +25,13 @@ async def test_runtime_authenticated_user_uses_debug_headers_in_mock_mode(monkey
         x_debug_user_id="u1",
         x_debug_user_name="Boris",
         x_debug_email="boris@example.com",
-        x_debug_roles="orders.view,developer",
+        x_debug_roles="orders.view,catalog.view",
     )
 
     assert user.id == "u1"
     assert user.display_name == "Boris"
     assert user.email == "boris@example.com"
-    assert user.roles == ["orders.view", "developer"]
+    assert user.roles == ["orders.view", "catalog.view"]
 
 
 @pytest.mark.asyncio
@@ -50,7 +50,7 @@ async def test_runtime_authenticated_user_defaults_in_mock_mode(monkeypatch):
     assert user.id == "local-dev"
     assert user.display_name == "Local Developer"
     assert user.email == "dev@local"
-    assert user.roles == ["developer"]
+    assert user.roles == ["orders.view", "catalog.view"]
 
 
 @pytest.mark.asyncio
@@ -68,16 +68,6 @@ async def test_runtime_authenticated_user_requires_bearer_token_in_registry_mode
         auth_user_name_claim = "name"
         auth_email_claim = "email"
         auth_jwks_url = ""
-
-        direct_role_allow_list = [
-            "developer",
-            "admin",
-            "orders.view",
-            "catalog.view",
-        ]
-        group_role_map = {"group-orders": ["orders.view"]}
-        scope_role_map = {"orders.read": ["orders.view"]}
-        wid_role_map = {"wid-admin": ["admin"]}
 
     monkeypatch.setattr(
         "app.api.auth_runtime.get_settings",
@@ -107,16 +97,6 @@ async def test_runtime_authenticated_user_accepts_bearer_token_in_registry_mode(
         auth_email_claim = "email"
         auth_jwks_url = ""
 
-        direct_role_allow_list = [
-            "developer",
-            "admin",
-            "orders.view",
-            "catalog.view",
-        ]
-        group_role_map = {"group-orders": ["orders.view"]}
-        scope_role_map = {"orders.read": ["orders.view"]}
-        wid_role_map = {"wid-admin": ["admin"]}
-
     monkeypatch.setattr(
         "app.api.auth_runtime.get_settings",
         lambda: FakeSettings(),
@@ -127,7 +107,7 @@ async def test_runtime_authenticated_user_accepts_bearer_token_in_registry_mode(
             "sub": "u1",
             "name": "Boris",
             "email": "boris@example.com",
-            "roles": ["developer"],
+            "roles": ["orders.view", "catalog.view"],
             "groups": ["group-orders"],
             "scp": "orders.read",
             "wids": ["wid-admin"],
@@ -143,5 +123,5 @@ async def test_runtime_authenticated_user_accepts_bearer_token_in_registry_mode(
     assert user.id == "u1"
     assert user.display_name == "Boris"
     assert user.email == "boris@example.com"
-    assert user.roles == ["developer", "orders.view", "admin"]
+    assert user.roles == ["orders.view", "catalog.view"]
     assert user.claims["sub"] == "u1"

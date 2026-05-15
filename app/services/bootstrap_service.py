@@ -10,6 +10,7 @@ from app.schemas.bootstrap import (
     BootstrapResponse,
     BootstrapUser,
 )
+from app.schemas.registry_manifest import RegistryManifest
 from app.schemas.runtime_features import (
     RuntimeFeature,
     RuntimeFeaturesResponse,
@@ -18,10 +19,9 @@ from app.schemas.runtime_features import (
 )
 from app.services.appconfig_service import AppConfigFlagService
 from app.services.cache import CacheBackend
+from app.services.permission_mapper import has_permission
 from app.services.permissions import PermissionService
 from app.services.registry_client import RegistryClient
-
-from app.schemas.registry_manifest import RegistryManifest
 from app.services.registry_manifest_mapper import (
     registry_manifest_to_bootstrap_feature,
     registry_manifest_to_runtime_feature,
@@ -65,14 +65,24 @@ class BootstrapService:
         return await self._build_registry_runtime_features(user)
 
     def _build_mock_bootstrap(self, user: AuthenticatedUser) -> BootstrapResponse:
+        permissions = self.permission_service.get_permissions(user)
+
         all_features = [
             self._coerce_mock_feature(item) for item in self.settings.mock_features
         ]
 
+        resolved_flags = self._build_mock_flags(all_features)
+
         features = [
             feature
             for feature in all_features
-            if self._is_feature_included_for_mock_mode(feature.featureKey)
+            if self._is_mock_feature_enabled(feature.featureKey)
+            and self._is_authorized_for_feature(
+                required_permissions=feature.authorization.requiredPermissions,
+                required_flags=feature.authorization.requiredFlags,
+                permissions=permissions,
+                resolved_flags=resolved_flags,
+            )
         ]
 
         return BootstrapResponse(
@@ -82,8 +92,8 @@ class BootstrapService:
                 displayName=user.display_name,
                 email=user.email,
             ),
-            permissions=["*"],
-            flags=self._build_mock_flags(features),
+            permissions=permissions,
+            flags=self._filter_frontend_flags(resolved_flags),
             features=features,
             metadata=BootstrapMetadata(
                 source="bootstrap-service-mock",
@@ -96,15 +106,25 @@ class BootstrapService:
         self,
         user: AuthenticatedUser,
     ) -> RuntimeFeaturesResponse:
+        permissions = self.permission_service.get_permissions(user)
+
         all_features = [
             self._coerce_mock_runtime_feature(item)
             for item in self.settings.mock_features
         ]
 
+        resolved_flags = self._build_mock_runtime_flags(all_features)
+
         features = [
             feature
             for feature in all_features
-            if self._is_feature_included_for_mock_mode(feature.featureKey)
+            if self._is_mock_feature_enabled(feature.featureKey)
+            and self._is_authorized_for_feature(
+                required_permissions=feature.authorization.requiredPermissions,
+                required_flags=feature.authorization.requiredFlags,
+                permissions=permissions,
+                resolved_flags=resolved_flags,
+            )
         ]
 
         return RuntimeFeaturesResponse(
@@ -114,8 +134,8 @@ class BootstrapService:
                 displayName=user.display_name,
                 email=user.email,
             ),
-            permissions=["*"],
-            flags=self._build_mock_runtime_flags(features),
+            permissions=permissions,
+            flags=self._filter_frontend_flags(resolved_flags),
             features=features,
             metadata=RuntimeMetadata(
                 source="runtime-service-mock",
@@ -124,20 +144,22 @@ class BootstrapService:
             ),
         )
 
-    def _is_feature_included_for_mock_mode(self, feature_key: str) -> bool:
+    def _is_mock_feature_enabled(self, feature_key: str) -> bool:
         if not self.include_flag_prefixes:
             return True
 
-        candidate_prefix = f"{feature_key}."
+        feature_prefix = f"{feature_key}."
         return any(
-            candidate_prefix.startswith(prefix)
+            feature_prefix.startswith(prefix)
             for prefix in self.include_flag_prefixes
         )
 
     def _build_mock_flags(self, features: list[BootstrapFeature]) -> dict[str, bool]:
         flags: dict[str, bool] = {"shell.debug": True}
+
         for feature in features:
             flags[f"{feature.featureKey}.enabled"] = True
+
         return flags
 
     def _build_mock_runtime_flags(
@@ -145,8 +167,10 @@ class BootstrapService:
         features: list[RuntimeFeature],
     ) -> dict[str, bool]:
         flags: dict[str, bool] = {"shell.debug": True}
+
         for feature in features:
             flags[f"{feature.featureKey}.enabled"] = True
+
         return flags
 
     def _coerce_mock_feature(self, raw: dict) -> BootstrapFeature:
@@ -161,14 +185,16 @@ class BootstrapService:
                 "backend": raw["backend"],
                 "authorization": {
                     "requiredPermissions": raw.get("authorization", {}).get(
-                        "requiredPermissions", []
+                        "requiredPermissions",
+                        [],
                     ),
                     "requiredFlags": raw.get("authorization", {}).get(
-                        "requiredFlags", []
+                        "requiredFlags",
+                        [],
                     ),
                 },
-                #FIX: valid auth object
-                "auth": raw.get("auth") or {
+                "auth": raw.get("auth")
+                or {
                     "mode": "mock",
                     "required": False,
                     "shellAuthRequired": False,
@@ -191,14 +217,16 @@ class BootstrapService:
                 "backend": raw["backend"],
                 "authorization": {
                     "requiredPermissions": raw.get("authorization", {}).get(
-                        "requiredPermissions", []
+                        "requiredPermissions",
+                        [],
                     ),
                     "requiredFlags": raw.get("authorization", {}).get(
-                        "requiredFlags", []
+                        "requiredFlags",
+                        [],
                     ),
                 },
-                #SAME FIX HERE
-                "auth": raw.get("auth") or {
+                "auth": raw.get("auth")
+                or {
                     "mode": "mock",
                     "required": False,
                     "shellAuthRequired": False,
@@ -207,14 +235,13 @@ class BootstrapService:
                     "roles": [],
                 },
             }
-    )
+        )
 
     async def _build_registry_bootstrap(
         self,
         user: AuthenticatedUser,
     ) -> BootstrapResponse:
         permissions = self.permission_service.get_permissions(user)
-
         bootstrap_cache_key = self._build_bootstrap_cache_key(user.id, permissions)
 
         async def factory():
@@ -266,7 +293,6 @@ class BootstrapService:
         user: AuthenticatedUser,
     ) -> RuntimeFeaturesResponse:
         permissions = self.permission_service.get_permissions(user)
-
         runtime_cache_key = self._build_runtime_cache_key(user.id, permissions)
 
         async def factory():
@@ -315,25 +341,41 @@ class BootstrapService:
 
     def _build_bootstrap_cache_key(self, user_id: str, permissions: list[str]) -> str:
         joined_permissions = "|".join(sorted(set(permissions)))
-        return f"bootstrap:v2:{self.app_env}:{user_id}:{joined_permissions}"
+        return f"bootstrap:v3:{self.app_env}:{user_id}:{joined_permissions}"
 
     def _build_runtime_cache_key(self, user_id: str, permissions: list[str]) -> str:
         joined_permissions = "|".join(sorted(set(permissions)))
-        return f"runtime:v2:{self.app_env}:{user_id}:{joined_permissions}"
+        return f"runtime:v3:{self.app_env}:{user_id}:{joined_permissions}"
 
     def _collect_required_flags(self, manifests: list[dict]) -> list[str]:
         flags = set()
+
         for manifest in manifests:
             for flag in manifest.get("authorization", {}).get("requiredFlags", []):
                 flags.add(flag)
+
         return sorted(flags)
 
     def _filter_frontend_flags(self, resolved_flags: dict[str, bool]) -> dict[str, bool]:
+        if not self.include_flag_prefixes:
+            return resolved_flags
+
         return {
             key: value
             for key, value in resolved_flags.items()
             if any(key.startswith(prefix) for prefix in self.include_flag_prefixes)
         }
+
+    def _is_authorized_for_feature(
+        self,
+        required_permissions: list[str],
+        required_flags: list[str],
+        permissions: list[str],
+        resolved_flags: dict[str, bool],
+    ) -> bool:
+        return has_permission(permissions, required_permissions) and all(
+            resolved_flags.get(flag, False) for flag in required_flags
+        )
 
     def _is_visible(
         self,
@@ -342,9 +384,13 @@ class BootstrapService:
         resolved_flags: dict[str, bool],
     ) -> bool:
         auth = manifest.get("authorization", {})
-        required_permissions = set(auth.get("requiredPermissions", []))
+
+        required_permissions = auth.get("requiredPermissions", [])
         required_flags = auth.get("requiredFlags", [])
 
-        return required_permissions.issubset(set(permissions)) and all(
-            resolved_flags.get(flag, False) for flag in required_flags
+        return self._is_authorized_for_feature(
+            required_permissions=required_permissions,
+            required_flags=required_flags,
+            permissions=permissions,
+            resolved_flags=resolved_flags,
         )

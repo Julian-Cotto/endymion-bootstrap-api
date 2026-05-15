@@ -7,52 +7,10 @@ class FakeSettings:
     auth_scope_claim = "scp"
     auth_wids_claim = "wids"
 
-    direct_role_allow_list = [
-        "developer",
-        "admin",
-        "orders.view",
-        "catalog.view",
-    ]
-
-    group_role_map = {
-        "group-orders": ["orders.view"],
-        "group-catalog": ["catalog.view"],
-        "group-devs": ["developer"],
-    }
-
-    scope_role_map = {
-        "orders.read": ["orders.view"],
-        "catalog.read": ["catalog.view"],
-    }
-
-    wid_role_map = {
-        "wid-admin": ["admin"],
-    }
-
 
 def test_roles_from_direct_roles_claim():
     payload = {
-        "roles": ["developer", "orders.view"],
-    }
-
-    result = roles_from_claims(payload, FakeSettings())
-
-    assert result == ["developer", "orders.view"]
-
-
-def test_roles_from_groups_claim():
-    payload = {
-        "groups": ["group-orders", "group-devs"],
-    }
-
-    result = roles_from_claims(payload, FakeSettings())
-
-    assert result == ["orders.view", "developer"]
-
-
-def test_roles_from_scope_claim():
-    payload = {
-        "scp": "orders.read catalog.read",
+        "roles": ["orders.view", "catalog.view"],
     }
 
     result = roles_from_claims(payload, FakeSettings())
@@ -60,19 +18,39 @@ def test_roles_from_scope_claim():
     assert result == ["orders.view", "catalog.view"]
 
 
-def test_roles_from_wids_claim():
+def test_roles_from_groups_claim_are_not_mapped_to_roles():
+    payload = {
+        "groups": ["group-orders", "group-devs"],
+    }
+
+    result = roles_from_claims(payload, FakeSettings())
+
+    assert result == []
+
+
+def test_roles_from_scope_claim_are_not_mapped_to_roles():
+    payload = {
+        "scp": "orders.read catalog.read",
+    }
+
+    result = roles_from_claims(payload, FakeSettings())
+
+    assert result == []
+
+
+def test_roles_from_wids_claim_are_not_mapped_to_roles():
     payload = {
         "wids": ["wid-admin"],
     }
 
     result = roles_from_claims(payload, FakeSettings())
 
-    assert result == ["admin"]
+    assert result == []
 
 
-def test_roles_from_mixed_claims_are_deduped():
+def test_roles_from_mixed_claims_use_roles_claim_only_and_dedupe():
     payload = {
-        "roles": ["developer"],
+        "roles": ["orders.view", "orders.view", "catalog.view"],
         "groups": ["group-devs"],
         "scp": "orders.read",
         "wids": ["wid-admin"],
@@ -80,10 +58,10 @@ def test_roles_from_mixed_claims_are_deduped():
 
     result = roles_from_claims(payload, FakeSettings())
 
-    assert result == ["developer", "orders.view", "admin"]
+    assert result == ["orders.view", "catalog.view"]
 
 
-def test_roles_from_claims_ignores_unknown_values():
+def test_unknown_direct_roles_pass_through_for_entra_role_source_of_truth():
     payload = {
         "roles": ["unknown-role"],
         "groups": ["unknown-group"],
@@ -93,4 +71,4 @@ def test_roles_from_claims_ignores_unknown_values():
 
     result = roles_from_claims(payload, FakeSettings())
 
-    assert result == []
+    assert result == ["unknown-role"]

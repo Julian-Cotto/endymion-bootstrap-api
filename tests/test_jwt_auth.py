@@ -28,26 +28,6 @@ class FakeSettings:
     auth_email_claim = "email"
     auth_jwks_url = ""
 
-    direct_role_allow_list = [
-        "developer",
-        "admin",
-        "orders.view",
-        "catalog.view",
-    ]
-
-    group_role_map = {
-        "group-orders": ["orders.view"],
-        "group-devs": ["developer"],
-    }
-
-    scope_role_map = {
-        "orders.read": ["orders.view"],
-    }
-
-    wid_role_map = {
-        "wid-admin": ["admin"],
-    }
-
     @property
     def is_local_auth(self):
         return self.auth_mode == "local"
@@ -67,7 +47,7 @@ def test_decode_bearer_token_accepts_expected_claims_without_jwks():
             "sub": "u1",
             "name": "Boris",
             "email": "boris@example.com",
-            "roles": ["orders.view", "developer"],
+            "roles": ["orders.view", "catalog.view"],
             "iss": "https://issuer.example.com",
             "aud": "api://shell-bootstrap",
         }
@@ -86,7 +66,7 @@ def test_decode_bearer_token_rejects_wrong_issuer():
             "sub": "u1",
             "name": "Boris",
             "email": "boris@example.com",
-            "roles": ["developer"],
+            "roles": ["orders.view"],
             "iss": "https://wrong-issuer.example.com",
             "aud": "api://shell-bootstrap",
         }
@@ -104,7 +84,7 @@ def test_decode_bearer_token_rejects_wrong_audience():
             "sub": "u1",
             "name": "Boris",
             "email": "boris@example.com",
-            "roles": ["developer"],
+            "roles": ["orders.view"],
             "iss": "https://issuer.example.com",
             "aud": "api://wrong-audience",
         }
@@ -116,12 +96,12 @@ def test_decode_bearer_token_rejects_wrong_audience():
     assert exc.value.status_code == 401
 
 
-def test_build_authenticated_user_from_claims_maps_roles_from_multiple_claims():
+def test_build_authenticated_user_from_claims_uses_roles_claim_only():
     payload = {
         "sub": "u1",
         "name": "Boris",
         "email": "boris@example.com",
-        "roles": ["developer"],
+        "roles": ["orders.view", "catalog.view"],
         "groups": ["group-orders"],
         "scp": "orders.read",
         "wids": ["wid-admin"],
@@ -132,7 +112,7 @@ def test_build_authenticated_user_from_claims_maps_roles_from_multiple_claims():
     assert user.id == "u1"
     assert user.display_name == "Boris"
     assert user.email == "boris@example.com"
-    assert user.roles == ["developer", "orders.view", "admin"]
+    assert user.roles == ["orders.view", "catalog.view"]
 
 
 def test_decode_bearer_token_uses_jwks_client_when_configured(monkeypatch):
@@ -184,7 +164,7 @@ def test_decode_bearer_token_uses_jwks_client_when_configured(monkeypatch):
             "sub": "u1",
             "name": "Boris",
             "email": "boris@example.com",
-            "roles": ["developer"],
+            "roles": ["orders.view"],
             "iss": "https://issuer.example.com",
             "aud": "api://shell-bootstrap",
         }

@@ -12,7 +12,7 @@ def test_bootstrap_cache_key_is_versioned():
         ["orders.view", "catalog.view"],
     )
 
-    assert key == "bootstrap:v2:test:u1:catalog.view|orders.view"
+    assert key == "bootstrap:v3:test:u1:catalog.view|orders.view"
 
 
 def test_runtime_cache_key_is_versioned():
@@ -22,4 +22,4 @@ def test_runtime_cache_key_is_versioned():
         ["orders.view", "catalog.view"],
     )
 
-    assert key == "runtime:v2:test:u1:catalog.view|orders.view"
+    assert key == "runtime:v3:test:u1:catalog.view|orders.view"
